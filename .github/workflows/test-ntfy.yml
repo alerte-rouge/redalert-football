@@ -1,0 +1,19 @@
+
+name: Teste de notificações ntfy
+
+on:
+  workflow_dispatch:
+
+jobs:
+  send-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enviar notificação de teste
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: |
+          curl -fsS \
+            -H "Title: RedAlert Football" \
+            -H "Priority: high" \
+            -d "🔴 Teste concluído! O RedAlert Football já consegue enviar notificações." \
+            "https://ntfy.sh/${NTFY_TOPIC}"
