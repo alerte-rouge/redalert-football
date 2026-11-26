@@ -64,13 +64,13 @@ jobs:
 
                   detail = (event.get("detail") or "").lower()
 
-           if not any(term in detail for term in [
-           "red card",
-           "second yellow",
-           "yellow-red card",
-           "second yellow card"
-           ]):
-           continue
+                  if not any(term in detail for term in [
+                      "red card",
+                      "second yellow",
+                      "yellow-red card",
+                      "second yellow card"
+                  ]):
+                      continue
   
 
                   event_id = str(event.get("time", {}).get("elapsed")) + "-" + str(event.get("player", {}).get("id")) + "-" + str(fixture.get("id"))
