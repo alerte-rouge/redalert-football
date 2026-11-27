@@ -22,7 +22,7 @@ jobs:
 
       - name: Check live matches and send alerts
         env:
-          API_FOOTBALL_KEY: ${{ secrets.API_FOOTBALL_KEY }}
+          HIGHLIGHTLY_API_KEY: ${{ secrets.HIGHLIGHTLY_API_KEY }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
         run: |
           mkdir -p .redalert-state
@@ -31,19 +31,29 @@ jobs:
           python3 - <<'PY'
           import os, json, urllib.request, urllib.parse
 
-          key = os.environ["API_FOOTBALL_KEY"]
-          topic = os.environ["NTFY_TOPIC"]
+          from datetime import datetime, timezone
 
-          url = "https://v3.football.api-sports.io/fixtures?live=all"
-          req = urllib.request.Request(
-              url, headers={"x-apisports-key": key}
-          )
+            key = os.environ["HIGHLIGHTLY_API_KEY"]
 
-          with urllib.request.urlopen(req, timeout=30) as r:
-              data = json.loads(r.read())
+            today = datetime.now(timezone.utc).date().isoformat()
+            url = f"https://soccer.highlightly.net/matches?date={today}&limit=100"
 
-          if data.get("errors"):
-              raise Exception(str(data["errors"]))
+            req = urllib.request.Request(
+                url,
+                headers={"x-rapidapi-key": key}
+            )
+
+            with urllib.request.urlopen(req, timeout=30) as r:
+                result = json.loads(r.read())
+                remaining = r.headers.get("x-ratelimit-requests-remaining", "?")
+
+            matches = result.get("data", [])
+
+            print("Ligação à Highlightly: OK")
+            print(f"Jogos encontrados: {len(matches)}")
+            print(f"Pedidos restantes hoje: {remaining}")
+
+            raise SystemExit(0)
 
           sent_file = ".redalert-state/sent.txt"
           with open(sent_file, "r") as f:
