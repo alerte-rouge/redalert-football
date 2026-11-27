@@ -2,6 +2,8 @@
 name: RedAlert Football
 
 on:
+  schedule:
+    - cron: "*/20 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -13,16 +15,18 @@ jobs:
 
     steps:
       - name: Restore alert history
-        uses: actions/cache/restore@v4
+        uses: actions/cache@v4
         with:
           path: .redalert-state
-          key: redalert-${{ github.run_id }}
-          restore-keys: redalert-
+          key: redalert-state-${{ github.run_id }}
+          restore-keys: |
+            redalert-state-
 
-      - name: Check live matches and send alerts
+      - name: Check matches and red cards
         env:
           HIGHLIGHTLY_API_KEY: ${{ secrets.HIGHLIGHTLY_API_KEY }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          EVENT_CHECK: ${{ github.event_name }}
         run: |
           mkdir -p .redalert-state
           touch .redalert-state/sent.txt
@@ -32,8 +36,8 @@ jobs:
           import json
           import urllib.request
           import urllib.parse
-          import urllib.error
-          from datetime import datetime, timezone
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
 
           key = os.environ["HIGHLIGHTLY_API_KEY"]
           topic = os.environ["NTFY_TOPIC"]
@@ -41,108 +45,122 @@ jobs:
           base = "https://soccer.highlightly.net"
           headers = {"x-rapidapi-key": key}
 
-          today = datetime.now(timezone.utc).date().isoformat()
-          url = f"{base}/matches?date={today}&limit=100"
+          now = datetime.now(ZoneInfo("Europe/Lisbon"))
+          today = now.date().isoformat()
 
           def get_json(url):
-              req = urllib.request.Request(url, headers=headers)
-              with urllib.request.urlopen(req, timeout=30) as response:
+              request = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(request, timeout=30) as response:
                   return json.loads(response.read())
 
-          print("A contactar a Highlightly...")
+          params = urllib.parse.urlencode({
+              "date": today,
+              "timezone": "Europe/Lisbon",
+              "limit": 100
+          })
 
-          result = get_json(url)
+          print("A consultar a Highlightly...")
+          result = get_json(f"{base}/matches?{params}")
+
           matches = result.get("data", [])
+          print(f"Jogos encontrados: {len(matches)}")
+          print(f"Plano: {result.get('plan', {}).get('tier', 'desconhecido')}")
 
-          print(f"Jogos encontrados hoje: {len(matches)}")
-          print(f"Plano API: {result.get('plan', {}).get('tier', 'desconhecido')}")
+          remaining = None
 
-          sent_file = ".redalert-state/sent.txt"
-          with open(sent_file, "r") as f:
-              sent = set(f.read().splitlines())
-
-          live_states = {
+          live_states = [
               "First half",
               "Second half",
               "Extra time",
               "Penalties",
               "In progress"
-          }
+          ]
+
+          live = [
+              m for m in matches
+              if m.get("state", {}).get("description") in live_states
+          ]
+
+          print(f"Jogos em direto: {len(live)}")
+
+          # Uma consulta de eventos por hora no plano gratuito.
+          # Uma execução manual também permite testar os eventos.
+          should_check = (
+              now.minute == 0
+              or os.environ.get("EVENT_CHECK") == "workflow_dispatch"
+          )
+
+          if not should_check:
+              print("Consulta de eventos adiada para a próxima hora.")
+              raise SystemExit(0)
+
+          if not live:
+              print("Não existem jogos em direto para verificar.")
+              raise SystemExit(0)
+
+          # Alterna o jogo escolhido ao longo das horas.
+          match = live[now.hour % len(live)]
+          match_id = match["id"]
+
+          home = match.get("homeTeam", {}).get("name", "Casa")
+          away = match.get("awayTeam", {}).get("name", "Fora")
+
+          print(f"A verificar: {home} - {away}")
+
+          events = get_json(f"{base}/events/{match_id}")
+
+          if not isinstance(events, list):
+              raise Exception("Formato inesperado na resposta dos eventos.")
+
+          sent_file = ".redalert-state/sent.txt"
+
+          with open(sent_file, "r") as f:
+              sent = set(f.read().splitlines())
 
           count = 0
-          checked = 0
 
-          for match in matches:
-              state = match.get("state", {})
-              status = state.get("description", "")
-
-              if status not in live_states:
+          for event in events:
+              if event.get("type") != "Red Card":
                   continue
 
-              if checked >= 90:
-                  print("Limite de segurança de consultas atingido.")
-                  break
+              event_id = str(event.get("id") or (
+                  str(match_id) + "-" +
+                  str(event.get("time")) + "-" +
+                  str(event.get("playerId"))
+              ))
 
-              match_id = match.get("id")
-              if not match_id:
+              if event_id in sent:
                   continue
 
-              events_url = f"{base}/events/{match_id}"
+              player = event.get("player") or "Jogador"
+              minute = event.get("time") or "?"
 
-              try:
-                  events = get_json(events_url)
-                  checked += 1
-              except Exception as error:
-                  print(f"Erro ao consultar jogo {match_id}: {error}")
-                  continue
+              message = (
+                  f"🔴 CARTÃO VERMELHO!\n"
+                  f"{home} - {away}\n"
+                  f"{player} — {minute}'"
+              )
 
-              home = match.get("homeTeam", {}).get("name", "Casa")
-              away = match.get("awayTeam", {}).get("name", "Fora")
+              request = urllib.request.Request(
+                  "https://ntfy.sh/" + urllib.parse.quote(topic, safe=""),
+                  data=message.encode("utf-8"),
+                  headers={
+                      "Title": "RedAlert Football",
+                      "Priority": "high"
+                  },
+                  method="POST"
+              )
 
-              for event in events:
-                  if event.get("type") != "Red Card":
-                      continue
+              with urllib.request.urlopen(request, timeout=20):
+                  pass
 
-                  player = event.get("player") or "Jogador"
-                  minute = event.get("time") or "?"
-                  player_id = event.get("playerId") or player
-                  event_id = f"{match_id}-{minute}-{player_id}"
-
-                  if event_id in sent:
-                      continue
-
-                  message = (
-                      f"🔴 CARTÃO VERMELHO!\n"
-                      f"{home} - {away}\n"
-                      f"{player} — {minute}'"
-                  )
-
-                  notify = urllib.request.Request(
-                      "https://ntfy.sh/" + urllib.parse.quote(topic, safe=""),
-                      data=message.encode("utf-8"),
-                      headers={
-                          "Title": "RedAlert Football",
-                          "Priority": "high"
-                      },
-                      method="POST"
-                  )
-
-                  with urllib.request.urlopen(notify, timeout=20):
-                      pass
-
-                  sent.add(event_id)
-                  count += 1
-                  print(f"Alerta enviado: {home} - {away} | {player}")
+              sent.add(event_id)
+              count += 1
+              print(f"Alerta enviado: {message}")
 
           with open(sent_file, "w") as f:
               f.write("\n".join(sorted(sent)))
 
-          print(f"Jogos com eventos consultados: {checked}")
+          print(f"Eventos consultados: {len(events)}")
           print(f"Novos alertas enviados: {count}")
           PY
-
-      - name: Save alert history
-        uses: actions/cache/save@v4
-        with:
-          path: .redalert-state
-          key: redalert-${{ github.run_id }}
