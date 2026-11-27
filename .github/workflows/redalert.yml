@@ -7,20 +7,15 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   check-red-cards:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Restore alert history
-        uses: actions/cache@v4
-        with:
-          path: .redalert-state
-          key: redalert-state-${{ github.run_id }}
-          restore-keys: |
-            redalert-state-
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
       - name: Check matches and red cards
         env:
@@ -28,9 +23,6 @@ jobs:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           EVENT_CHECK: ${{ github.event_name }}
         run: |
-          mkdir -p .redalert-state
-          touch .redalert-state/sent.txt
-
           python3 - <<'PY'
           import os
           import json
@@ -41,7 +33,6 @@ jobs:
 
           key = os.environ["HIGHLIGHTLY_API_KEY"]
           topic = os.environ["NTFY_TOPIC"]
-
           base = "https://soccer.highlightly.net"
           headers = {"x-rapidapi-key": key}
 
@@ -49,8 +40,8 @@ jobs:
           today = now.date().isoformat()
 
           def get_json(url):
-              request = urllib.request.Request(url, headers=headers)
-              with urllib.request.urlopen(request, timeout=30) as response:
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req, timeout=30) as response:
                   return json.loads(response.read())
 
           params = urllib.parse.urlencode({
@@ -61,19 +52,13 @@ jobs:
 
           print("A consultar a Highlightly...")
           result = get_json(f"{base}/matches?{params}")
-
           matches = result.get("data", [])
           print(f"Jogos encontrados: {len(matches)}")
           print(f"Plano: {result.get('plan', {}).get('tier', 'desconhecido')}")
 
-          remaining = None
-
           live_states = [
-              "First half",
-              "Second half",
-              "Extra time",
-              "Penalties",
-              "In progress"
+              "First half", "Second half", "Extra time",
+              "Penalties", "In progress"
           ]
 
           live = [
@@ -83,39 +68,39 @@ jobs:
 
           print(f"Jogos em direto: {len(live)}")
 
-          # Uma consulta de eventos por hora no plano gratuito.
-          # Uma execução manual também permite testar os eventos.
+          # Consulta eventos uma vez por hora, com margem para atrasos.
           should_check = (
-              now.minute == 0
+              now.minute < 10
               or os.environ.get("EVENT_CHECK") == "workflow_dispatch"
           )
 
           if not should_check:
-              print("Consulta de eventos adiada para a próxima hora.")
+              print("Consulta de eventos reservada para a próxima hora.")
               raise SystemExit(0)
 
           if not live:
-              print("Não existem jogos em direto para verificar.")
+              print("Não existem jogos em direto.")
               raise SystemExit(0)
 
-          # Alterna o jogo escolhido ao longo das horas.
+          # Escolhe um jogo em direto por hora.
           match = live[now.hour % len(live)]
           match_id = match["id"]
-
           home = match.get("homeTeam", {}).get("name", "Casa")
           away = match.get("awayTeam", {}).get("name", "Fora")
 
           print(f"A verificar: {home} - {away}")
-
           events = get_json(f"{base}/events/{match_id}")
 
           if not isinstance(events, list):
               raise Exception("Formato inesperado na resposta dos eventos.")
 
-          sent_file = ".redalert-state/sent.txt"
+          state_file = "redalert-history.json"
 
-          with open(sent_file, "r") as f:
-              sent = set(f.read().splitlines())
+          try:
+              with open(state_file, "r") as f:
+                  sent = set(json.load(f))
+          except (FileNotFoundError, json.JSONDecodeError):
+              sent = set()
 
           count = 0
 
@@ -141,7 +126,7 @@ jobs:
                   f"{player} — {minute}'"
               )
 
-              request = urllib.request.Request(
+              req = urllib.request.Request(
                   "https://ntfy.sh/" + urllib.parse.quote(topic, safe=""),
                   data=message.encode("utf-8"),
                   headers={
@@ -151,16 +136,30 @@ jobs:
                   method="POST"
               )
 
-              with urllib.request.urlopen(request, timeout=20):
+              with urllib.request.urlopen(req, timeout=20):
                   pass
 
               sent.add(event_id)
               count += 1
               print(f"Alerta enviado: {message}")
 
-          with open(sent_file, "w") as f:
-              f.write("\n".join(sorted(sent)))
+          with open(state_file, "w") as f:
+              json.dump(sorted(sent), f, ensure_ascii=False, indent=2)
 
           print(f"Eventos consultados: {len(events)}")
           print(f"Novos alertas enviados: {count}")
           PY
+
+      - name: Save alert history
+        run: |
+          if [ -f redalert-history.json ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add redalert-history.json
+            if ! git diff --cached --quiet; then
+              git commit -m "Update red card alert history"
+              git push
+            else
+              echo "Histórico sem alterações."
+            fi
+          fi
