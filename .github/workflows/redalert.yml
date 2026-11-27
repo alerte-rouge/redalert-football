@@ -29,13 +29,11 @@ jobs:
           touch .redalert-state/sent.txt
 
           python3 - <<'PY'
-          import os, json, urllib.request, urllib.parse
-
-          from datetime import datetime, timezone
+          import os, json, urllib.request, urllib.parse, datetime
       
           key = os.environ["HIGHLIGHTLY_API_KEY"]
       
-          today = datetime.now(timezone.utc).date().isoformat()
+          today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
           url = f"https://soccer.highlightly.net/matches?date={today}&limit=100"
       
           req = urllib.request.Request(
