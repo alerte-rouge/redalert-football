@@ -2,8 +2,6 @@
 name: RedAlert Football
 
 on:
-  schedule:
-    - cron: "*/20 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -12,6 +10,7 @@ permissions:
 jobs:
   check-red-cards:
     runs-on: ubuntu-latest
+
     steps:
       - name: Restore alert history
         uses: actions/cache/restore@v4
@@ -29,72 +28,102 @@ jobs:
           touch .redalert-state/sent.txt
 
           python3 - <<'PY'
-          import os, json, urllib.request, urllib.parse, datetime
-      
+          import os
+          import json
+          import urllib.request
+          import urllib.parse
+          import urllib.error
+          from datetime import datetime, timezone
+
           key = os.environ["HIGHLIGHTLY_API_KEY"]
-      
-          today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
-          url = f"https://soccer.highlightly.net/matches?date={today}&limit=100"
-      
-          req = urllib.request.Request(
-              url,
-              headers={"x-rapidapi-key": key}
-          )
-      
-          with urllib.request.urlopen(req, timeout=30) as r:
-              result = json.loads(r.read())
-              remaining = r.headers.get("x-ratelimit-requests-remaining", "?")
-      
+          topic = os.environ["NTFY_TOPIC"]
+
+          base = "https://soccer.highlightly.net"
+          headers = {"x-rapidapi-key": key}
+
+          today = datetime.now(timezone.utc).date().isoformat()
+          url = f"{base}/matches?date={today}&limit=100"
+
+          def get_json(url):
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req, timeout=30) as response:
+                  return json.loads(response.read())
+
+          print("A contactar a Highlightly...")
+
+          result = get_json(url)
           matches = result.get("data", [])
-      
-          print("Ligação à Highlightly: OK")
-          print(f"Jogos encontrados: {len(matches)}")
-          print(f"Pedidos restantes hoje: {remaining}")
-      
-          raise SystemExit(0)
+
+          print(f"Jogos encontrados hoje: {len(matches)}")
+          print(f"Plano API: {result.get('plan', {}).get('tier', 'desconhecido')}")
 
           sent_file = ".redalert-state/sent.txt"
           with open(sent_file, "r") as f:
               sent = set(f.read().splitlines())
 
-          count = 0
+          live_states = {
+              "First half",
+              "Second half",
+              "Extra time",
+              "Penalties",
+              "In progress"
+          }
 
-          for match in data.get("response", []):
-              fixture = match.get("fixture", {})
-              teams = match.get("teams", {})
-              home = teams.get("home", {}).get("name", "Casa")
-              away = teams.get("away", {}).get("name", "Fora")
-              events = match.get("events") or []
+          count = 0
+          checked = 0
+
+          for match in matches:
+              state = match.get("state", {})
+              status = state.get("description", "")
+
+              if status not in live_states:
+                  continue
+
+              if checked >= 90:
+                  print("Limite de segurança de consultas atingido.")
+                  break
+
+              match_id = match.get("id")
+              if not match_id:
+                  continue
+
+              events_url = f"{base}/events/{match_id}"
+
+              try:
+                  events = get_json(events_url)
+                  checked += 1
+              except Exception as error:
+                  print(f"Erro ao consultar jogo {match_id}: {error}")
+                  continue
+
+              home = match.get("homeTeam", {}).get("name", "Casa")
+              away = match.get("awayTeam", {}).get("name", "Fora")
 
               for event in events:
-                  if event.get("type") != "Card":
+                  if event.get("type") != "Red Card":
                       continue
 
-                  detail = (event.get("detail") or "").lower()
-
-                  if not any(term in detail for term in [
-                      "red card",
-                      "second yellow",
-                      "yellow-red card",
-                      "second yellow card"
-                  ]):
-                      continue
-  
-
-                  event_id = str(event.get("time", {}).get("elapsed")) + "-" + str(event.get("player", {}).get("id")) + "-" + str(fixture.get("id"))
+                  player = event.get("player") or "Jogador"
+                  minute = event.get("time") or "?"
+                  player_id = event.get("playerId") or player
+                  event_id = f"{match_id}-{minute}-{player_id}"
 
                   if event_id in sent:
                       continue
 
-                  minute = event.get("time", {}).get("elapsed", "?")
-                  player = event.get("player", {}).get("name", "Jogador")
-                  message = f"🔴 CARTÃO VERMELHO!\n{home} - {away}\n{player} — {minute}'"
+                  message = (
+                      f"🔴 CARTÃO VERMELHO!\n"
+                      f"{home} - {away}\n"
+                      f"{player} — {minute}'"
+                  )
 
-                  payload = message.encode("utf-8")
                   notify = urllib.request.Request(
                       "https://ntfy.sh/" + urllib.parse.quote(topic, safe=""),
-                      data=payload,
-                      headers={"Title": "RedAlert Football", "Priority": "high"},
+                      data=message.encode("utf-8"),
+                      headers={
+                          "Title": "RedAlert Football",
+                          "Priority": "high"
+                      },
                       method="POST"
                   )
 
@@ -103,10 +132,13 @@ jobs:
 
                   sent.add(event_id)
                   count += 1
+                  print(f"Alerta enviado: {home} - {away} | {player}")
 
           with open(sent_file, "w") as f:
               f.write("\n".join(sorted(sent)))
-          print(f"Verificação concluída. Novos alertas: {count}")
+
+          print(f"Jogos com eventos consultados: {checked}")
+          print(f"Novos alertas enviados: {count}")
           PY
 
       - name: Save alert history
