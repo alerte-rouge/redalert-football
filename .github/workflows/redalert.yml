@@ -68,7 +68,6 @@ jobs:
 
           print(f"Jogos em direto: {len(live)}")
 
-          # Consulta eventos uma vez por hora, com margem para atrasos.
           should_check = (
               now.minute < 10
               or os.environ.get("EVENT_CHECK") == "workflow_dispatch"
@@ -82,7 +81,6 @@ jobs:
               print("Não existem jogos em direto.")
               raise SystemExit(0)
 
-          # Escolhe um jogo em direto por hora.
           match = live[now.hour % len(live)]
           match_id = match["id"]
           home = match.get("homeTeam", {}).get("name", "Casa")
